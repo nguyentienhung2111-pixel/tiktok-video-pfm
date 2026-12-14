@@ -7,7 +7,7 @@
 # [#2] Phân bổ Booking theo từng ID Video thay vì theo KOC
 
 ## Trạng thái
-ĐÃ SỬA CODE — chờ chạy migration trên Supabase & xác minh (Phương án 1 đã duyệt)
+RESOLVED ✅ — đã deploy production (commit `a60e3e7`), người dùng xác nhận hoạt động đúng (14/12/2026)
 
 ## Tiêu đề Lỗi
 Trang `/admin/koc-mapping` chỉ gán được nhân viên theo KOC, nên GMV của nhân viên bị tính sai khi cùng 1 KOC có video do nhiều người book.
@@ -134,8 +134,9 @@ anhlinh.emhuong  130  [A ▾]        ▸ anhlinh.emhuong  130  [Nhiều nhân vi
 | Thời gian tải video của 1 KOC | ~0,8–1,1 s (2 lần đầu ngay sau migration ~9 s; EXPLAIN dưới role `authenticated` chỉ 35 ms → do khởi động lạnh, không lặp lại) |
 | Lỗi hiển thị phát hiện khi test: nhãn vàng bị cắt "…+ 1 chư…" | Đã sửa: nhãn gọn "Tên · +n chưa gán", cột rộng 320px, tooltip đầy đủ |
 
-### ⚠️ Việc còn lại: deploy
-Migration đã chạy trên production nhưng **code UI mới chưa deploy**. Trang cũ trên Vercel đọc `assigned_user_id`, giờ chỉ có giá trị khi cả KOC thuộc 1 người → ~864 KOC bị chia/còn video chưa gán đang hiện "Chưa phân bổ" trên bản production cho tới khi deploy.
+### Deploy
+- Commit `a60e3e7` push lên `main` → Vercel: "Deployment has completed".
+- Người dùng xác nhận trang production hoạt động đúng → **đóng lỗi**.
 
 ---
 ---
