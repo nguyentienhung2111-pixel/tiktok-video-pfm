@@ -121,7 +121,8 @@ export default function BookingTeamPage() {
           offset: (page - 1) * pageSize,
         }),
         supabase.from('profiles').select('*').eq('is_active', true),
-        supabase.rpc('get_top_booking_staff_leaderboard', rpcArgs),
+        // Booking team is small — rank every staff member, not just the top 5.
+        supabase.rpc('get_top_booking_staff_leaderboard', { ...rpcArgs, p_limit: 100 }),
         supabase.rpc('get_top_kocs_leaderboard', rpcArgs),
         supabase.rpc('get_top_tags_by_group_leaderboard', tagRpcArgs),
       ]);
@@ -132,22 +133,34 @@ export default function BookingTeamPage() {
       setTotalCount(tableResult.totalCount);
 
       if (usersResult.error) throw usersResult.error;
-      setUsers((usersResult.data as Profile[]) || []);
+      const activeUsers = (usersResult.data as Profile[]) || [];
+      setUsers(activeUsers);
 
       if (staffLbResult.error) throw staffLbResult.error as PostgrestError;
-      setStaffLeaderboard(
-        ((staffLbResult.data ?? []) as Array<{
-          assigned_user_id: string;
-          display_name: string | null;
-          total_gmv: number | string;
-          koc_count: number | string;
-        }>).map(r => ({
-          id: r.assigned_user_id,
-          name: r.display_name || 'Nhân viên',
-          value: Number(r.total_gmv) || 0,
-          subtitle: `Phụ trách ${Number(r.koc_count) || 0} KOCs`,
-        }))
-      );
+      const ranked: LeaderboardEntry[] = ((staffLbResult.data ?? []) as Array<{
+        assigned_user_id: string;
+        display_name: string | null;
+        total_gmv: number | string;
+        koc_count: number | string;
+      }>).map(r => ({
+        id: r.assigned_user_id,
+        name: r.display_name || 'Nhân viên',
+        value: Number(r.total_gmv) || 0,
+        subtitle: `Phụ trách ${Number(r.koc_count) || 0} KOCs`,
+      }));
+      // Active booking staff with no assigned videos still appear, at 0 GMV.
+      const rankedIds = new Set(ranked.map(e => e.id));
+      const zeroEntries: LeaderboardEntry[] = activeUsers
+        .filter(u => (u.role === 'staff_booking' || u.role === 'leader_booking') && !rankedIds.has(u.id))
+        .filter(u => !filters.staffId || u.id === filters.staffId)
+        .sort((a, b) => (a.display_name || '').localeCompare(b.display_name || '', 'vi'))
+        .map(u => ({
+          id: u.id,
+          name: u.display_name || 'Nhân viên',
+          value: 0,
+          subtitle: 'Phụ trách 0 KOCs',
+        }));
+      setStaffLeaderboard([...ranked, ...zeroEntries]);
 
       if (kocLbResult.error) throw kocLbResult.error as PostgrestError;
       setKocLeaderboard(
