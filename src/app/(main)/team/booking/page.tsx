@@ -137,12 +137,19 @@ export default function BookingTeamPage() {
       setUsers(activeUsers);
 
       if (staffLbResult.error) throw staffLbResult.error as PostgrestError;
+      // Only staff who still have an active booking account are ranked;
+      // videos left on deleted/deactivated accounts (staff who left) are hidden.
+      const activeStaffIds = new Set(
+        activeUsers
+          .filter(u => u.role === 'staff_booking' || u.role === 'leader_booking')
+          .map(u => u.id)
+      );
       const ranked: LeaderboardEntry[] = ((staffLbResult.data ?? []) as Array<{
         assigned_user_id: string;
         display_name: string | null;
         total_gmv: number | string;
         koc_count: number | string;
-      }>).map(r => ({
+      }>).filter(r => activeStaffIds.has(r.assigned_user_id)).map(r => ({
         id: r.assigned_user_id,
         name: r.display_name || 'Nhân viên',
         value: Number(r.total_gmv) || 0,
@@ -151,7 +158,7 @@ export default function BookingTeamPage() {
       // Active booking staff with no assigned videos still appear, at 0 GMV.
       const rankedIds = new Set(ranked.map(e => e.id));
       const zeroEntries: LeaderboardEntry[] = activeUsers
-        .filter(u => (u.role === 'staff_booking' || u.role === 'leader_booking') && !rankedIds.has(u.id))
+        .filter(u => activeStaffIds.has(u.id) && !rankedIds.has(u.id))
         .filter(u => !filters.staffId || u.id === filters.staffId)
         .sort((a, b) => (a.display_name || '').localeCompare(b.display_name || '', 'vi'))
         .map(u => ({
