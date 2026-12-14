@@ -1,5 +1,147 @@
 # Báo cáo Lỗi & Nhu cầu Tính năng
 
+> File chứa nhiều báo cáo, mới nhất ở trên. Các báo cáo cũ được giữ nguyên bên dưới.
+
+---
+
+# [#2] Phân bổ Booking theo từng ID Video thay vì theo KOC
+
+## Trạng thái
+ĐÃ SỬA CODE — chờ chạy migration trên Supabase & xác minh (Phương án 1 đã duyệt)
+
+## Tiêu đề Lỗi
+Trang `/admin/koc-mapping` chỉ gán được nhân viên theo KOC, nên GMV của nhân viên bị tính sai khi cùng 1 KOC có video do nhiều người book.
+
+## Mô tả Lỗi
+Ví dụ cùng một KOC: video cũ do bạn A book, video mới do bạn B book. Trang hiện tại gộp KOC thành **1 dòng với 1 dropdown**. Chọn nhân viên ở đó sẽ ghi đè `assigned_user_id` của **tất cả** video của KOC đó, nên toàn bộ GMV bị dồn cho một người.
+
+## Các bước tái hiện
+1. Mở `/admin/koc-mapping`, chọn KOC có nhiều video (vd. `anhlinh.emhuong`, 130 clip).
+2. Đổi nhân viên phụ trách sang B.
+3. Mở `/team/booking` → Leaderboard Booking: toàn bộ 130 video (cả video A book) được tính GMV cho B.
+
+## Kết quả Thực tế
+- 1 KOC ↔ 1 nhân viên. Không thể gán riêng từng video.
+- Dropdown hiển thị nhân viên "đầu tiên tìm thấy" (không xác định), kể cả khi các video của KOC đang thuộc nhiều người.
+
+## Kết quả Mong đợi
+- Gán nhân viên **theo từng `video_id`**.
+- Vẫn gán nhanh được cả KOC (tiện cho KOC chỉ 1 người book), nhưng thấy rõ KOC nào đang chia cho nhiều người.
+- GMV từng nhân viên = tổng GMV các video được gán cho họ.
+
+## Ngữ cảnh
+- **Screenshot**: trang "Quản lý Booking KOC", 6.582 KOC, cột "Nhân viên phụ trách" 1 dropdown/KOC.
+- **Môi trường**: Next.js 16 + Supabase (`videos`, `video_period_metrics`, `profiles`), deploy `tiktok-video-pfm.vercel.app`.
+
+---
+
+## Phân tích Nguyên nhân Gốc rễ
+
+**Tin tốt: DB đã lưu theo video.** Cột `videos.assigned_user_id` nằm trên từng dòng video, và các RPC leaderboard/summary đều tính GMV theo `v.assigned_user_id` từng video (`supabase/migrations/create_leaderboard_rpcs.sql:39-76`). Vấn đề nằm ở **tầng giao diện + RPC trang mapping**, vốn ép mọi thứ về cấp KOC:
+
+```
+videos (mỗi video 1 assigned_user_id)  ← đã đúng
+        │
+get_koc_mappings_summary  ── GROUP BY creator_id
+        │                    assigned_user_id = ARRAY_AGG(...)[1]   ← chỉ lấy 1 người, thứ tự ngẫu nhiên
+        ▼
+UI: 1 dòng/KOC, 1 dropdown
+        │
+handleAssign: UPDATE videos SET assigned_user_id=X
+              WHERE creator_id = KOC                 ← ghi đè TẤT CẢ video của KOC
+```
+
+1. `supabase/migrations/koc_mappings_summary_paginated.sql:43-48` — gộp theo `creator_id`, `assigned_user_id` lấy phần tử đầu của `ARRAY_AGG` → che mất việc KOC đang chia cho nhiều người.
+2. `src/app/(main)/admin/koc-mapping/page.tsx:110-131` (`handleAssign`) — `.update(...).eq('creator_id', creatorId)` → ghi đè toàn bộ video.
+3. `page.tsx:196-231` — chỉ render cấp KOC, không có danh sách video để gán riêng.
+
+Upload (`src/components/admin/UploadForm.tsx:483-491`) upsert `videos` theo `video_id` và chỉ ghi `assigned_user_id` khi file có cột "Gán cho", nên **không** làm mất phân bổ hiện có. Video mới upload sẽ là "Chưa phân bổ".
+
+---
+
+## Đề xuất Sửa lỗi
+
+### Phương án 1 (KHUYẾN NGHỊ ⭐): Giữ danh sách KOC, bấm mở rộng để gán từng video
+| Hạng mục | Thay đổi |
+|---|---|
+| RPC `get_koc_mappings_summary` | Thêm `assigned_user_ids UUID[]` (các nhân viên khác nhau) + `unassigned_count`. Bỏ cách lấy `[1]` không xác định. |
+| RPC mới `get_koc_videos_for_mapping(p_creator_id)` | Trả về từng video của KOC: `video_id`, `video_title`, `published_at`, `product_name`, `gmv`, `assigned_user_id`. Sắp theo `published_at DESC`. |
+| `koc-mapping/page.tsx` | Mỗi dòng KOC có nút ▸ mở bảng video con, mỗi video 1 dropdown → `UPDATE videos ... WHERE video_id = ?`. Dropdown cấp KOC đổi thành **"Gán tất cả video"** và hiện **"Nhiều nhân viên (n)"** khi KOC đang chia cho nhiều người. Gán cả KOC sẽ hỏi xác nhận nếu ghi đè video đang thuộc người khác. |
+| Tuỳ chọn | Nút "Chỉ gán video chưa phân bổ" cho KOC (chỉ cập nhật `assigned_user_id IS NULL`), để gán video mới cho B mà không động vào video cũ của A. |
+
+```
+TRƯỚC                              SAU
+anhlinh.emhuong  130  [A ▾]        ▸ anhlinh.emhuong  130  [Nhiều nhân viên (2) ▾]
+                                     ├ 7412… 12/2026  4.2tr  [B ▾]
+                                     ├ 7398… 11/2026  1.1tr  [B ▾]
+                                     └ 7101… 05/2026  9.8tr  [A ▾]
+```
+*Ưu điểm*: giữ đúng thói quen hiện tại (tìm theo KOC), gán nhanh cả KOC vẫn được, không cần đổi schema DB. Leaderboard/Scorecard tự đúng vì đã tính theo video.
+*Rủi ro*: Thêm 1 RPC + migration cần apply lên Supabase production.
+
+### Phương án 2: Đổi hẳn trang thành danh sách video phẳng
+- Mỗi dòng = 1 video (~6.6k+ dòng, phân trang server), tìm theo tên KOC / ID video, lọc "chưa phân bổ", chọn nhiều để gán hàng loạt.
+- *Nhược điểm*: mất góc nhìn theo KOC, gán cả KOC phải chọn tay nhiều dòng. Đổi UI nhiều hơn.
+
+---
+
+## Kế hoạch Xác minh
+1. Apply migration, gọi `get_koc_videos_for_mapping('<creator_id>')` → đúng số video = `video_count` của KOC.
+2. Gán video X của KOC K cho B → chỉ dòng `video_id = X` đổi (kiểm tra bằng SQL), các video khác của K giữ nguyên A.
+3. Dòng KOC hiện "Nhiều nhân viên (2)". `/team/booking` → Leaderboard Booking: GMV của A và B tách đúng theo video. Tổng GMV không đổi.
+4. "Gán tất cả video" vẫn hoạt động như cũ (có xác nhận). "Chỉ gán video chưa phân bổ" không đụng video đã gán.
+5. Tìm kiếm + phân trang danh sách KOC vẫn đúng. `npm run build` pass.
+
+---
+
+## Kết quả Sửa lỗi (Fix Applied)
+
+### Files thay đổi
+1. **`supabase/migrations/koc_mapping_per_video.sql`** (mới)
+   - `get_koc_mappings_summary`: thêm `assigned_user_ids UUID[]`, `unassigned_count`. `assigned_user_id` chỉ có giá trị khi **mọi** video cùng 1 người (bỏ `ARRAY_AGG(...)[1]`).
+   - `get_koc_videos_for_mapping(p_creator_id)`: danh sách video của KOC + GMV + người book, sắp theo ngày đăng mới nhất.
+2. **`src/app/(main)/admin/koc-mapping/page.tsx`**
+   - Nút ▸ ở tên KOC → mở bảng video (tiêu đề, ID, ngày đăng, sản phẩm, GMV, dropdown nhân viên). Gán 1 video = `UPDATE ... WHERE video_id = ?`.
+   - Dropdown cấp KOC = "Gán tất cả video". Hiện **"Nhiều nhân viên (n)"** / **"A + x chưa phân bổ"** (màu vàng) khi KOC bị chia. Hỏi xác nhận trước khi ghi đè video của người khác. Thêm điều kiện `source_type = 'koc'`.
+   - "Gán x video chưa phân bổ cho…" (`WHERE assigned_user_id IS NULL`), video đã gán giữ nguyên.
+   - Sau mỗi thao tác, trạng thái dòng KOC được tính lại từ danh sách video.
+   - Tương thích ngược: nếu migration chưa chạy, danh sách KOC vẫn hoạt động như cũ; mở rộng KOC sẽ báo cần chạy migration.
+
+### Kiểm thử
+- `npx tsc --noEmit` ✅, `npm run build` ✅ (19/19 trang).
+- `eslint` trên file: chỉ còn `no-explicit-any` ở `catch (err: any)` — cùng pattern code cũ của file.
+- Đã xác nhận `videos.published_at` là `DATE` (dữ liệu thật) để RPC trả đúng kiểu.
+- ✅ **Đã apply migration lên production** (project `mrmwwlqolqsoyuxasrta`) qua Supabase Dashboard → SQL Editor: `Success. No rows returned`.
+
+### Xác minh trên dữ liệu thật (14/12/2026)
+| Kiểm tra | Kết quả |
+|---|---|
+| Summary RPC vs truy vấn trực tiếp: số video / tổng GMV | 24.339 / 12.944.184.651 = 24.339 / 12.944.184.651 ✅ |
+| KOC `_uwu1290`: summary vs `get_koc_videos_for_mapping` | 51 video / 8.953.200 = 51 video / 8.953.200 ✅ |
+| KOC đang chia cho ≥2 nhân viên (trước đây bị che) | 2 (vd. `_uwu1290`: 6 video A, 30 video B, 15 chưa gán) |
+| KOC có 1 nhân viên + còn video chưa phân bổ (trước đây hiện như "đã gán") | 862 |
+| Thử gán 1 video (`7639732779009314066`, GMV 1.200.482) từ A → B, trong transaction tự rollback | `rows_updated=1`; Leaderboard Booking: A −1.200.482, B +1.200.482; 50 video còn lại của KOC không đổi; KOC hiển thị "2 NV, 15 chưa phân bổ" ✅ |
+| Sau test: video vẫn thuộc A | ✅ (không để lại thay đổi) |
+| Tốc độ summary RPC | 200–400 ms (lần gọi đầu khi cache lạnh ~3s) |
+
+### Kiểm thử giao diện (bản local `npm run dev`, đăng nhập admin)
+| Kiểm tra | Kết quả |
+|---|---|
+| Danh sách KOC hiện trạng thái thật: "Quỳnh Anh BOOKING · +18 chưa gán" (vàng), "Nhiều nhân viên (2)" cho `_uwu1290` | ✅ |
+| Mở rộng KOC → bảng video (tiêu đề, ID, ngày đăng, sản phẩm, GMV, dropdown) + thanh "Gán x video chưa phân bổ cho…" | ✅ (`_uwu1290`: 51 video, 15 chưa gán) |
+| Gán 1 video chưa phân bổ của `minhhai10112024` → Quỳnh Anh: dòng KOC chuyển sang "Quỳnh Anh BOOKING" (trắng), thanh "chưa phân bổ" biến mất | ✅ |
+| Trả video đó về "Chưa phân bổ" → DB đúng trạng thái ban đầu (1 null, 5 Quỳnh Anh) | ✅ |
+| Thời gian tải video của 1 KOC | ~0,8–1,1 s (2 lần đầu ngay sau migration ~9 s; EXPLAIN dưới role `authenticated` chỉ 35 ms → do khởi động lạnh, không lặp lại) |
+| Lỗi hiển thị phát hiện khi test: nhãn vàng bị cắt "…+ 1 chư…" | Đã sửa: nhãn gọn "Tên · +n chưa gán", cột rộng 320px, tooltip đầy đủ |
+
+### ⚠️ Việc còn lại: deploy
+Migration đã chạy trên production nhưng **code UI mới chưa deploy**. Trang cũ trên Vercel đọc `assigned_user_id`, giờ chỉ có giá trị khi cả KOC thuộc 1 người → ~864 KOC bị chia/còn video chưa gán đang hiện "Chưa phân bổ" trên bản production cho tới khi deploy.
+
+---
+---
+
+# [#1] Biểu đồ xu hướng theo thời gian (ĐÃ SỬA XONG)
+
 ## Trạng thái
 ĐÃ SỬA XONG — Thành công ✅
 
